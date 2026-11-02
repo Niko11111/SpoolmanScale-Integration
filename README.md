@@ -32,6 +32,8 @@ python3 check/check_inventory.py http://inventory.local:7912
 # are put back afterwards, last_used moves to now. --write also creates a
 # maker "SpoolmanScale check", a filament and a spool, and deletes them again
 python3 check/check_inventory.py http://inventory.local:7912 --write --spool 12 --spool-b 13
+# several accounts: a key of a second one checks that they stay apart
+python3 check/check_inventory.py https://inv.example --key KEY_A --key-b KEY_B
 
 # with a key, or --bearer TOKEN, or --basic USER:PASSWORD
 python3 check/check_inventory.py https://inv.example --key YOUR_KEY

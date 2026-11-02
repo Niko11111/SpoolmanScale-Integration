@@ -39,6 +39,10 @@ The key words MUST, SHOULD and MAY are used as in RFC 2119. Sections marked
   require them.
 - The scale asks for `Accept-Encoding: identity`: do not compress. Chunked
   transfer encoding and HTTP keep-alive are fine.
+- **TLS.** The scale speaks TLS 1.2, not 1.3. A server MUST keep TLS 1.2
+  available.
+- Requests carry `User-Agent: ESP32HTTPClient`. A filter in front of the API
+  has to let it through.
 
 ## Authentication
 
@@ -53,8 +57,10 @@ stored, so a plain Spoolman stays as it is.
   address it was entered for: a changed address gets no secret until the user
   enters one for it.
 - With a wrong or missing secret the server MUST answer `401` or `403`. The
-  scale shows that as a rejected key, not as an unreachable server. A server
-  without authentication MUST ignore the header.
+  scale's address test reports that as a rejected key when `/api/v1/health`
+  answers it. Anywhere else it shows as a failed action, and on the health poll
+  as an unreachable server. An open `/api/v1/health` does not prove a key
+  valid. A server without authentication MUST ignore the header.
 - The scale keeps the secret in its flash and never writes it to a log; it
   shows only whether one is set.
 - A secret is a static credential. The scale cannot run a login flow, refresh
@@ -65,15 +71,20 @@ stored, so a plain Spoolman stays as it is.
   the user issue a key that is scoped to the one account and can be revoked
   on its own. The scale needs read access plus the writes its part lists. A
   read-only key makes every write fail with `401`/`403`, which the user sees
-  as a rejected key.
+  as a failed write.
 
 ## Data
 
 - **Bodies** are JSON in UTF-8. Requests with a body carry
   `Content-Type: application/json`.
-- **Types.** Ids are JSON integers, flags are JSON booleans, weights are JSON
-  numbers (integer or decimal). A string where a number is expected reads as
-  0 on the scale.
+- **Types.** Flags are JSON booleans, weights are JSON numbers (integer or
+  decimal). A string where a number is expected reads as 0 on the scale.
+- **Ids** of spools, filaments and makers are JSON integers from 1 to
+  2147483647, stable for the object's life; they are printed in QR codes. New
+  spools SHOULD get a higher id than any before, and ids SHOULD NOT be reused:
+  the list stamp (Part 1, 6.2) relies on it. A server with UUIDs keeps such a
+  number beside them. The `id` of a database entry and `external_id` are
+  strings.
 - **Nulls in answers.** A field whose value is null MAY be omitted, unless a
   part says it MUST be present.
 - **Dates** are ISO 8601 in UTC with `Z`, e.g. `2026-10-01T12:34:56Z`.
@@ -83,6 +94,21 @@ stored, so a plain Spoolman stays as it is.
   with a filter, so fields it does not know cost bandwidth, not memory.
 - **Text** the scale shows is cut to a fixed number of bytes per field, stated
   in the part. Cuts fall on UTF-8 character boundaries.
+
+## Accounts
+
+A server with several accounts ties every key to exactly one of them.
+
+| Data | Scope |
+|---|---|
+| spools, tags, locations, extra field definitions | the key's account |
+| filaments and makers the scale creates or changes | the key's account |
+| shared catalogue rows found through a filter | read-only: a PATCH answers `404` |
+| `/api/v1/external/*` | shared, read-only |
+
+An id outside the account answers `404`, never `403`, which means a rejected
+key. A tag is unique within an account: `409` names only a spool of that
+account. A find never returns another account's private filament.
 
 ## Discovery
 
@@ -99,6 +125,8 @@ The scale learns what a server can do by asking, not from a version number.
 ## Errors
 
 - `401` and `403` mean a rejected secret, on every part (see Authentication).
+  Part 2 also answers `403` from a server in a read-only mode; on an assignment
+  the scale cannot tell the two apart.
 - Everything else is defined per part. Part 1 follows Spoolman's status
   codes, Part 2 has a table of its own.
 - An error body is a courtesy for the log. The scale tells the user what

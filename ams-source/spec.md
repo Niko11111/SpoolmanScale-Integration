@@ -239,8 +239,8 @@ log:
 | Status | When | The scale says |
 |---|---|---|
 | `400` | body missing a field, or a field of the wrong type | assignment failed |
-| `401` / `403` | key wrong or missing | key rejected |
-| `403` | the server is in a read-only mode and refuses writes | the server refuses the assignment |
+| `401` | key wrong or missing | assignment failed |
+| `403` | key wrong or missing, or the server is in a read-only mode and refuses writes | the server accepts no assignment |
 | `404` | unknown printer, unknown spool, or a tray the printer does not have | printer, spool or bay unknown |
 | `502` | the inventory behind the server did not answer | the inventory is not answering the server |
 | `503` | the server has no link to the printer and cannot assign now | printer offline |

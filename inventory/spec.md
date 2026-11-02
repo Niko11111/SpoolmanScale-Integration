@@ -503,9 +503,12 @@ drying advice is written in the background and only logged.
 
 ### 7.3 Spool page link
 
-The scale links to `<base>/spool/show/{id}`, also in the QR code on printed
-labels. Serve that page or a redirect to your own spool page; a redirect is
-fine here, outside `/api/v1`. A per-server pattern is planned.
+The scale links to `<base>/spool/show/{id}` and puts it, and
+`<base>/filament/show/{id}`, in the QR codes of printed labels. Serve those
+pages or a redirect to your own; a redirect is fine here, outside `/api/v1`.
+Printed labels outlive any change of your paths, so keep both working. If they
+live on another host, `GET /api/v1/setting/base_url` MAY name it:
+`{"value": "\"https://app.example\""}`. The scale asks every 10 minutes.
 
 ## 8. Scale behaviour (informative)
 
@@ -555,10 +558,22 @@ picker closes. Reads give the server 15 s per chunk; the whole list on a slow
 link takes as long as it takes. Makers the inventory already has
 (`GET /api/v1/vendor`) are listed first; that is asked on every index load.
 
+**Maintenance.** A `503` marks the server as down. The search for a tag on the
+reader backs off up to 60 s, and the health poll brings the scale back.
+
+**Connections.** The health poll keeps one TLS connection per scale open. A
+server SHOULD keep it for more than 60 s idle; a new handshake stalls the
+scale for about 0.6 s.
+
+**Without internet.** A scale that reaches no time server has no clock. It
+leaves `last_used` out of a PATCH and refuses to log a drying.
+
 ## 9. Checklist
 
 `check/check_inventory.py` in this repository runs this list against a server
-(see the [README](../README.md)).
+(see the [README](../README.md)). It sends the scale's user agent and speaks
+at most TLS 1.2, so a server that refuses either fails here as it would on the
+scale. A `429` with a `Retry-After` in seconds is waited out, up to 30 s.
 
 MUST:
 
@@ -575,7 +590,9 @@ MUST:
 9. with native tags: link `04:A1:B2:C3:D4:E5:F6` to a spool -> `2xx`; scan
    `04a1b2c3d4e5f6` -> `200` with that spool; link it to another spool -> `409`
    with `spool_id`; scan an unknown uid -> `200` with `matched_spool_id: null`
-10. with a key configured: any request without it -> `401` or `403`
+10. with a key configured: the list, `/api/v1/info` and both probes without it
+    -> `401` or `403`; the list with a wrong key -> `401` or `403`. An open
+    `/api/v1/health` is allowed and noted
 11. nothing under `/api/v1/` answers with a redirect
 
 SHOULD:
@@ -597,7 +614,13 @@ SHOULD:
     `external_id` and `article_number` -> `id`; `GET /api/v1/filament?
     external_id="..."` and `?article_number="..."` find it, an unknown value
     gives `[]`; `POST /api/v1/spool` -> `id`; then the three are deleted
-    again. Without `DELETE` routes the checker names what it left behind
+    again. Without `DELETE` routes the checker names what it left behind. The
+    new spool's id is above every id before it. A `402` skips the step
+18. every answer comes in the time of section 8. Measured with connecting, so
+    a warning on a slow link is worth a second run
+19. with `--key-b`, a key of a second account: a spool id of the first account
+    answers `404`, or `200` with that account's own spool of the number, and a
+    tag of the first account scans as unknown
 
 ## 10. Versions and planned additions
 
@@ -608,3 +631,13 @@ previous version for at least one firmware release.
 Sections 6.4 and 6.5 joined with firmware 0.8.3. Everything in them is optional
 for a server, so the version stayed 1: a server written for the first
 publication keeps working, only without the new spools.
+
+Planned, for a coming firmware:
+
+- `GET /api/v1/info` names the server: `{"server": {"name": "Spooly",
+  "version": "7.2.0"}}`. Letters, digits, space, `.`, `-` and `_` only; other
+  names are ignored.
+- `402` when an account limit stops a new spool, filament or maker. Not on
+  reads or on writes to existing spools: an account over its limit can still
+  weigh.
+- `429` with `Retry-After` in seconds. `/api/v1/health` is not rate limited.
