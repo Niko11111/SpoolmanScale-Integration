@@ -17,6 +17,23 @@ HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 LOCATION_MAX_BYTES = 47          # section 4.4
 DEFAULT_FULL_WEIGHT_G = 1000.0   # section 4.4, with neither initial nor filament weight
 WEIGHT_TOLERANCE_G = 0.5         # the scale writes whole grams
+ID_MAX = 2147483647              # common.md, Data: the scale holds an id in a signed 32 bits
+SERVER_NAME = re.compile(r"^[A-Za-z0-9 ._-]+$")   # section 10, planned
+
+SINGLE_SPOOL = r"/api/v1/spool/\d+"
+# How long the scale gives an answer, section 8. First match wins; a request
+# not listed has no fixed limit here. The stamp is the one list with limit=1.
+ANSWER_BUDGETS_S = (
+    ("GET", re.compile(r"^/api/v1/(health|info)$"), 3.0),
+    ("GET", re.compile(r"^/api/v1/spool\?.*limit=1(&|$)"), 2.0),
+    ("GET", re.compile(r"^/api/v1/spool\?"), 8.0),
+    ("GET", re.compile(f"^{SINGLE_SPOOL}$"), 8.0),
+    ("GET", re.compile(r"^/api/v1/location$"), 8.0),
+    ("POST", re.compile(r"^/api/v1/tag/scan$"), 8.0),
+    ("PATCH", re.compile(f"^{SINGLE_SPOOL}$"), 5.0),
+    ("PUT", re.compile(f"^{SINGLE_SPOOL}/measure$"), 5.0),
+    ("POST", re.compile(f"^{SINGLE_SPOOL}/tag$"), 5.0),
+)
 
 # ("must" | "should", message)
 Finding = Tuple[str, str]
@@ -29,6 +46,11 @@ def normalise_uid(text: Any) -> str:
 
 def is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def is_id(value: Any) -> bool:
+    """common.md, Data: an integer the scale can hold, and 0 means no spool there."""
+    return is_int(value) and 1 <= value <= ID_MAX
 
 
 def is_number(value: Any) -> bool:
@@ -100,8 +122,8 @@ def spool_object_problems(spool: Any, native_tags: bool) -> List[Finding]:
 
 def _shape_findings(spool: Dict[str, Any], native_tags: bool) -> List[Finding]:
     found: List[Finding] = []
-    if not is_int(spool.get("id")):
-        found.append(("must", "id is not an integer"))
+    if not is_id(spool.get("id")):
+        found.append(("must", f"id is not an integer from 1 to {ID_MAX}"))
     if not isinstance(spool.get("archived"), bool):
         found.append(("must", "archived is not a boolean"))
     if not isinstance(spool.get("extra"), dict):
@@ -124,8 +146,8 @@ def _filament_findings(filament: Any) -> List[Finding]:
     if not isinstance(filament, dict):
         return [("must", "filament is missing or not an object")]
     found: List[Finding] = []
-    if not is_int(filament.get("id")):
-        found.append(("must", "filament.id is not an integer"))
+    if not is_id(filament.get("id")):
+        found.append(("must", f"filament.id is not an integer from 1 to {ID_MAX}"))
     color = filament.get("color_hex")
     if color is not None and not is_hex_color(color):
         found.append(("should", f"filament.color_hex {color!r} is not RRGGBB or RRGGBBAA without '#'"))
@@ -136,6 +158,8 @@ def _filament_findings(filament: Any) -> List[Finding]:
     vendor = filament.get("vendor")
     if vendor is not None and not isinstance(vendor, dict):
         found.append(("should", "filament.vendor is not an object"))
+    elif isinstance(vendor, dict) and not is_id(vendor.get("id")):
+        found.append(("must", f"filament.vendor.id is not an integer from 1 to {ID_MAX}"))
     return found
 
 
@@ -198,3 +222,45 @@ def stamp_problems(spools: Any, header_count: Optional[int], active_count: int,
     elif header_count != active_count:
         found.append(("should", f"x-total-count {header_count} differs from the active list ({active_count})"))
     return found
+
+
+def key_problems(statuses: Dict[str, int]) -> List[Finding]:
+    """Section 2: a wrong or missing key gets 401 or 403 everywhere but health."""
+    return [("must", f"{what} -> HTTP {status}") for what, status in statuses.items()
+            if status not in (401, 403)]
+
+
+def answer_budget_s(method: str, path: str) -> Optional[float]:
+    """The time section 8 gives this request, or None when it names no fixed one."""
+    for budget_method, pattern, seconds in ANSWER_BUDGETS_S:
+        if method == budget_method and pattern.match(path):
+            return seconds
+    return None
+
+
+def slow_problems(timed: List[Tuple[str, str, float]]) -> List[Finding]:
+    """Section 8: answers later than the scale waits. The time includes connecting."""
+    found: List[Finding] = []
+    for method, path, seconds in timed:
+        budget = answer_budget_s(method, path)
+        if budget is not None and seconds > budget:
+            found.append(("should", f"{method} {path} took {seconds:.1f} s with connecting, "
+                                    f"the scale waits {budget:g} s for the answer"))
+    return found
+
+
+def retry_after_s(header: Optional[str]) -> Optional[int]:
+    """Section 10: Retry-After in seconds. A date, or nothing, gives no wait."""
+    text = (header or "").strip()
+    return int(text) if text.isdigit() else None
+
+
+def server_name_problem(info: Any) -> Optional[str]:
+    """Section 10, planned: what a server name in /info may hold. None when fine or absent."""
+    server = info.get("server") if isinstance(info, dict) else None
+    if server is None:
+        return None
+    name = server.get("name") if isinstance(server, dict) else None
+    if isinstance(name, str) and SERVER_NAME.match(name):
+        return None
+    return f"server.name {name!r} holds more than letters, digits, space, '.', '-' and '_': it will be ignored"

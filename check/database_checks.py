@@ -27,6 +27,7 @@ CHECK_FILAMENT = {"name": "Check Blue", "material": "PLA", "density": 1.24,
                   "weight": 1000, "spool_weight": 140,
                   "settings_extruder_temp": 210, "settings_bed_temp": 55}
 CHECK_SPOOL = {"initial_weight": 1000, "spool_weight": 140, "remaining_weight": 1000}
+ALL_SPOOLS_PATH = "/api/v1/spool?allow_archived=true"
 UNKNOWN_EXTERNAL_ID = "spoolmanscale-check-nothing"
 
 
@@ -141,10 +142,17 @@ class DatabaseRun:
         self._find("17d", f"/api/v1/filament?{exact('external_id', filament['external_id'])}", filament_id)
         self._find("17e", f"/api/v1/filament?{exact('article_number', filament['article_number'])}", filament_id)
         self._find("17f", f"/api/v1/filament?{exact('external_id', UNKNOWN_EXTERNAL_ID)}", None)
-        self._post("17g", "/api/v1/spool", dict(CHECK_SPOOL, filament_id=filament_id), "spool")
+        highest = rules.highest_id(self.c.get(ALL_SPOOLS_PATH).json)
+        spool_id = self._post("17g", "/api/v1/spool", dict(CHECK_SPOOL, filament_id=filament_id), "spool")
+        if spool_id:
+            self.r.findings("17h", "the new spool's id is above every id before it",
+                            rules.rising_id_problems(spool_id, highest))
 
     def _post(self, number: str, path: str, body: Dict[str, Any], what: str) -> Optional[int]:
         resp = self.c.request("POST", path, body)
+        if resp.status == 402:
+            self.r.skip(number, f"POST {path}", "402: an account limit stops the create, free a slot to run this")
+            return None
         if number == "17a" and resp.status in (404, 405):
             self.r.should(number, f"POST {path} -> {resp.status}: creating is not offered, the scale cannot make new spools",
                           False)
@@ -171,6 +179,6 @@ class DatabaseRun:
             if not 200 <= resp.status < 300:
                 left.append(f"{what} {self.created[what]} ({resp})")
         if self.created:
-            self.r.must("17h", "DELETE the spool, the filament and the maker again -> 2xx", not left,
+            self.r.must("17i", "DELETE the spool, the filament and the maker again -> 2xx", not left,
                         "left behind, delete by hand: " + "; ".join(left))
         self.created = {}

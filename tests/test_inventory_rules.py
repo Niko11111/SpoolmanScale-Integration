@@ -119,5 +119,67 @@ class TagAndStampTests(unittest.TestCase):
                          "limit=1 did not return exactly one spool")
 
 
+class IdTests(unittest.TestCase):
+    def test_an_id_runs_from_1_to_the_top_of_32_bits(self):
+        for good in (1, 2147483647):
+            self.assertTrue(rules.is_id(good))
+        for bad in (0, -1, 2147483648, "12", True, None):
+            self.assertFalse(rules.is_id(bad))
+
+    def test_a_big_id_fails_on_spool_filament_and_vendor(self):
+        too_big = 2147483648
+        self.assertEqual(rules.spool_object_problems(dict(MINIMAL), True), [])
+        self.assertIn(("must", "id is not an integer from 1 to 2147483647"),
+                      rules.spool_object_problems(dict(MINIMAL, id=too_big), True))
+        filament = dict(MINIMAL["filament"], id=too_big)
+        self.assertIn(("must", "filament.id is not an integer from 1 to 2147483647"),
+                      rules.spool_object_problems(dict(MINIMAL, filament=filament), True))
+        filament = dict(MINIMAL["filament"], vendor={"id": "a-uuid", "name": "X"})
+        self.assertIn(("must", "filament.vendor.id is not an integer from 1 to 2147483647"),
+                      rules.spool_object_problems(dict(MINIMAL, filament=filament), True))
+
+
+class KeyTests(unittest.TestCase):
+    def test_only_401_and_403_refuse_a_key(self):
+        self.assertEqual(rules.key_problems({"a": 401, "b": 403}), [])
+        self.assertEqual(rules.key_problems({"a": 401, "b": 200}), [("must", "b -> HTTP 200")])
+
+
+class AnswerTimeTests(unittest.TestCase):
+    def test_section_8_budgets(self):
+        cases = [("GET", "/api/v1/health", 3), ("GET", "/api/v1/info", 3),
+                 ("GET", "/api/v1/spool?allow_archived=false&limit=1&sort=id:desc", 2),
+                 ("GET", "/api/v1/spool?allow_archived=false&limit=1", 2),
+                 ("GET", "/api/v1/spool?allow_archived=true", 8), ("GET", "/api/v1/spool/12", 8),
+                 ("GET", "/api/v1/location", 8), ("POST", "/api/v1/tag/scan", 8),
+                 ("PATCH", "/api/v1/spool/12", 5), ("PUT", "/api/v1/spool/12/measure", 5),
+                 ("POST", "/api/v1/spool/12/tag", 5)]
+        for method, path, budget in cases:
+            self.assertEqual(rules.answer_budget_s(method, path), budget, path)
+
+    def test_a_limit_of_10_is_no_stamp_and_the_database_has_no_budget(self):
+        self.assertEqual(rules.answer_budget_s("GET", "/api/v1/spool?limit=10"), 8)
+        self.assertIsNone(rules.answer_budget_s("GET", "/api/v1/external/filament"))
+
+    def test_only_a_late_answer_warns(self):
+        self.assertEqual(rules.slow_problems([("GET", "/api/v1/health", 2.9)]), [])
+        found = rules.slow_problems([("GET", "/api/v1/health", 3.1)])
+        self.assertEqual([level for level, _ in found], ["should"])
+
+
+class PlannedRuleTests(unittest.TestCase):
+    def test_retry_after_is_seconds_only(self):
+        self.assertEqual(rules.retry_after_s("12"), 12)
+        self.assertEqual(rules.retry_after_s(" 0 "), 0)
+        for no_wait in (None, "", "Wed, 21 Oct 2026 07:28:00 GMT", "-1", "1.5"):
+            self.assertIsNone(rules.retry_after_s(no_wait))
+
+    def test_a_server_name_is_plain_or_flagged(self):
+        for fine in ({}, {"version": "1"}, {"server": {"name": "Spooly 7.2_a-b"}}):
+            self.assertIsNone(rules.server_name_problem(fine))
+        for flagged in ({"server": {"name": "%s%s"}}, {"server": {"name": "<b>"}}, {"server": {}}, {"server": "Spooly"}):
+            self.assertIsNotNone(rules.server_name_problem(flagged))
+
+
 if __name__ == "__main__":
     unittest.main()

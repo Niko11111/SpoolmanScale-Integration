@@ -8,7 +8,8 @@ Read-only without --write. With --write it changes spool A (and B for the tag
 conflict) and puts remaining weight, initial weight, location and tags back the
 way it found them; last_used moves to now. It also creates a maker, a filament
 and a spool the way the scale does (section 6.5) and deletes them again. Exit
-code 0 means every MUST passed; SHOULD findings print as warnings. Python 3.9,
+code 0 means every MUST passed; SHOULD findings print as warnings. --key-b
+names a key of a second account, to check that accounts stay apart. Python 3.9,
 standard library only, so it runs on the machine the server runs on.
 """
 from __future__ import annotations
@@ -22,7 +23,7 @@ from typing import Any, Dict, List, Optional
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import inventory_rules as rules  # noqa: E402
 from database_checks import DatabaseRun  # noqa: E402
-from httpcheck import Client, Report, auth_from  # noqa: E402
+from httpcheck import Client, Report, Response, auth_from  # noqa: E402
 
 # A UID no chip carries, in the spelling the scale sends (section 5).
 TEST_UID = "04:CC:CC:CC:CC:CC:01"
@@ -35,6 +36,9 @@ DEFAULT_TIMEOUT_S = 10.0
 LIST_ACTIVE = "/api/v1/spool?allow_archived=false"
 LIST_ALL = "/api/v1/spool?allow_archived=true"
 LIST_STAMP = "/api/v1/spool?allow_archived=false&limit=1&sort=id:desc"
+# Section 2: what a missing key is refused on, the probes among it.
+KEY_GUARDED_PATHS = (LIST_ACTIVE + "&limit=1", "/api/v1/info", "/api/v1/tag/reader", "/api/v1/field/spool")
+WRONG_KEY = "spoolmanscale-check-not-a-key"
 
 
 class Run:
@@ -48,6 +52,8 @@ class Run:
         self.native = False
         self.probe_status = 0
         self.saved: Dict[str, Any] = {}
+        # With --key-b only, and only beside a first key.
+        self.other = client.with_secret(args.key_b) if client.auth and args.key_b else None
 
     def all(self) -> None:
         self.probe()
@@ -63,7 +69,10 @@ class Run:
         self.stamp()
         self.locations()
         DatabaseRun(self.c, self.r, self.args).all()
+        self.other_account()
+        self.answer_times()
         self.redirects()
+        self.rate_limits()
 
     # -- reads ---------------------------------------------------------------
 
@@ -78,6 +87,9 @@ class Run:
         version = resp.json.get("version") if isinstance(resp.json, dict) else None
         ok = resp.status == 200 and isinstance(version, str)
         self.r.must("1b", f"GET /api/v1/info -> 200 with version ({version or '?'})", ok, str(resp))
+        problem = rules.server_name_problem(resp.json)
+        if problem:
+            self.r.note("1c", "planned: the server's name in /info (section 10)", problem)
 
     def lists(self) -> None:
         active = self.c.get(LIST_ACTIVE)
@@ -126,16 +138,40 @@ class Run:
                     self.probe_status in (200, 404), "answer 200 or 404, nothing else")
 
     def auth(self) -> None:
-        title = "a request without the key -> 401 or 403"
+        title = "no key or a wrong one -> 401 or 403 (list, info, probes)"
         if not self.c.auth:
             self.r.skip(10, title, "no key given (--key, --bearer or --basic)")
             return
-        resp = self.c.get(LIST_ACTIVE + "&limit=1", with_auth=False)
-        self.r.must(10, title, resp.status in (401, 403), str(resp))
+        statuses = {f"no key: GET {path}": self.c.get(path, with_auth=False).status for path in KEY_GUARDED_PATHS}
+        wrong = self.c.with_secret(WRONG_KEY).get(KEY_GUARDED_PATHS[0])
+        statuses[f"wrong key: GET {KEY_GUARDED_PATHS[0]}"] = wrong.status
+        self.r.findings(10, title, rules.key_problems(statuses))
+        if self.c.get("/api/v1/health", with_auth=False).status == 200:
+            self.r.note("10b", "/api/v1/health answers without a key",
+                        "allowed, but the scale then stays green with a revoked key (common.md, Authentication)")
+
+    def other_account(self) -> None:
+        title = "a spool of the first account, asked with --key-b -> 404, or its own spool of that number"
+        ids = self._ids()
+        if not self.other:
+            self.r.skip(19, title, "no second account given (--key-b, beside a first key)")
+        elif not ids:
+            self.r.skip(19, title, "no active spool to ask for")
+        else:
+            resp = self.other.get(f"/api/v1/spool/{ids[0]}")
+            self.r.must(19, title, resp.status in (200, 404), f"never 401 or 403 here; {resp}")
+
+    def answer_times(self) -> None:
+        self.r.findings(18, "answers in the time the scale waits (section 8)", rules.slow_problems(self.c.timed))
 
     def redirects(self) -> None:
         hits = self.c.redirects_seen()
         self.r.must(11, "no request above was answered with a redirect", not hits, "\n".join(hits))
+
+    def rate_limits(self) -> None:
+        if self.c.limited:
+            self.r.note("429", f"requests rate limited: {len(self.c.limited)} (planned, section 10)",
+                        "\n".join(self.c.limited))
 
     def stamp(self) -> None:
         resp = self.c.get(LIST_STAMP)
@@ -243,6 +279,7 @@ class Run:
         problem = rules.scan_problem(scan.json, a)
         self.r.must("9c", f"POST /api/v1/tag/scan lowercase, no colons -> 200, matched_spool_id {a}",
                     scan.status == 200 and problem is None, problem or str(scan))
+        self._other_account_scan()
         embedded = isinstance(scan.json, dict) and isinstance(scan.json.get("spool"), dict)
         self.r.should("9d", "the scan answer embeds the spool", embedded, "without it the scale needs one more GET")
         clash = self.c.request("POST", f"/api/v1/spool/{b}/tag", {"uid": TEST_UID, "format": "ntag"})
@@ -255,6 +292,14 @@ class Run:
                     unknown.status == 200 and problem is None, problem or str(unknown))
         gone = self.c.request("DELETE", f"/api/v1/spool/{a}/tag/{TEST_UID}")
         self.r.must("9g", f"DELETE /api/v1/spool/{a}/tag/{TEST_UID} -> 2xx", 200 <= gone.status < 300, str(gone))
+
+    def _other_account_scan(self) -> None:
+        if not self.other:
+            return
+        scan = self.other.request("POST", "/api/v1/tag/scan", {"uid": TEST_UID})
+        problem = rules.scan_problem(scan.json, None)
+        self.r.must("19b", "the same tag scanned with --key-b -> 200, matched_spool_id null",
+                    scan.status == 200 and problem is None, problem or str(scan))
 
     def restore(self) -> None:
         """Puts spool A back: weights and location as read before the writes."""
@@ -277,6 +322,7 @@ def parse_args(argv: Optional[List[str]]) -> argparse.Namespace:
     auth.add_argument("--key", help="sent as X-API-Key")
     auth.add_argument("--bearer", help="sent as Authorization: Bearer")
     auth.add_argument("--basic", metavar="USER:PASSWORD", help="sent as HTTP Basic")
+    p.add_argument("--key-b", help="a key of a second account, sent like the first: accounts stay apart")
     p.add_argument("--write", action="store_true", help="run the write checks on --spool (and --spool-b)")
     p.add_argument("--spool", type=int, help="spool id the write checks may touch; values are restored")
     p.add_argument("--spool-b", type=int, help="second spool, for the tag conflict check")

@@ -116,6 +116,16 @@ class CreateTests(unittest.TestCase):
         self.assertEqual(levels(rules.created_problems(dict(sent, id=7, external_id=None), sent)), ["must"])
         self.assertEqual(levels(rules.created_problems("created", sent)), ["must"])
 
+    def test_a_created_id_stays_within_32_bits(self):
+        self.assertEqual(levels(rules.created_problems({"id": 2147483648}, {})), ["must"])
+
+    def test_a_new_spool_rises_above_the_highest_id(self):
+        self.assertEqual(rules.highest_id([{"id": 3}, {"id": 9}, {"id": "x"}]), 9)
+        self.assertIsNone(rules.highest_id({"items": []}))
+        self.assertEqual(rules.rising_id_problems(10, 9), [])
+        self.assertEqual(rules.rising_id_problems(10, None), [])
+        self.assertEqual(levels(rules.rising_id_problems(4, 9)), ["should"])
+
     def test_a_find_holds_the_id_or_nothing(self):
         self.assertEqual(rules.find_problems([{"id": 3}, {"id": 7}], 7), [])
         self.assertEqual(levels(rules.find_problems([{"id": 3}], 7)), ["must"])

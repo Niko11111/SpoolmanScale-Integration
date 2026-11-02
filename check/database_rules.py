@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
 
-from inventory_rules import is_hex_color, is_int, is_number
+from inventory_rules import ID_MAX, is_hex_color, is_id, is_int, is_number
 
 # ("must" | "should", message)
 Finding = Tuple[str, str]
@@ -214,8 +214,8 @@ def created_problems(answer: Any, sent: Dict[str, Any]) -> List[Finding]:
     if not isinstance(answer, dict):
         return [("must", "answer is not a JSON object")]
     found: List[Finding] = []
-    if not is_int(answer.get("id")) or answer["id"] <= 0:
-        found.append(("must", "id is missing or not a positive integer"))
+    if not is_id(answer.get("id")):
+        found.append(("must", f"id is missing or not an integer from 1 to {ID_MAX}"))
     for key in ("name", "external_id", "article_number"):
         if key in sent and answer.get(key) != sent[key]:
             found.append(("must", f"{key} came back as {answer.get(key)!r}, sent {sent[key]!r}"))
@@ -231,4 +231,18 @@ def find_problems(hits: Any, wanted_id: Optional[int]) -> List[Finding]:
         return [("must", f"an unknown value matched {ids[:5]}")]
     if wanted_id is not None and wanted_id not in ids:
         return [("must", f"id {wanted_id} not among the hits {ids[:5]}")]
+    return []
+
+
+def highest_id(spools: Any) -> Optional[int]:
+    """The highest id in a list of spools, None when the answer holds none."""
+    ids = [s.get("id") for s in spools if isinstance(s, dict) and is_int(s.get("id"))] if isinstance(spools, list) else []
+    return max(ids) if ids else None
+
+
+def rising_id_problems(new_id: int, highest_before: Optional[int]) -> List[Finding]:
+    """common.md, Data: a new spool gets an id above every one before, for the list stamp."""
+    if highest_before is not None and new_id <= highest_before:
+        return [("should", f"the new spool has id {new_id}, not above {highest_before}: "
+                           "the scale's list stamp can miss it for up to 30 minutes")]
     return []
